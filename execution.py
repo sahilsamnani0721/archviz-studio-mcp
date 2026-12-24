@@ -25,22 +25,25 @@ class ExecutionQueue:
         max_jobs: int = 4,
     ) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
-        with self._lock:
-            for _ in range(min(max_jobs, len(self._heap))):
+        for _ in range(max_jobs):
+            with self._lock:
+                if not self._heap:
+                    break
                 _, _, job = heapq.heappop(self._heap)
                 action = job["action"]
                 if self._rendering and action != "render":
                     heapq.heappush(self._heap, (50, self._counter + 1, job))
                     self._counter += 1
                     continue
-                try:
-                    if action == "render":
-                        self._rendering = True
-                    result = dispatch(action, job["payload"])
-                    results.append({"result": result})
-                except Exception as exc:
-                    results.append({"error": str(exc)})
-                finally:
-                    if action == "render":
+                if action == "render":
+                    self._rendering = True
+            try:
+                result = dispatch(action, job["payload"])
+                results.append({"result": result})
+            except Exception as exc:
+                results.append({"error": str(exc)})
+            finally:
+                if action == "render":
+                    with self._lock:
                         self._rendering = False
         return results

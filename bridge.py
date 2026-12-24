@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import time
 import uuid
+import threading
 
 from execution import ExecutionQueue
 from security import AuthManager, load_token
@@ -12,6 +13,7 @@ from security import AuthManager, load_token
 _auth = AuthManager()
 _queues: dict[str, ExecutionQueue] = {}
 _host_auths: dict[str, AuthManager] = {}
+_watchdogs: set[str] = set()
 
 
 def folder(host):
@@ -66,6 +68,42 @@ def request(host, action, payload, timeout=30):
     finally:
         job.unlink(missing_ok=True)
         reply.unlink(missing_ok=True)
+
+
+def recover_stale(host: str) -> int:
+    d = folder(host)
+    recovered = 0
+    for active in d.glob("*.active"):
+        try:
+            message = json.loads(active.read_text(encoding="utf8"))
+            expires = message["payload"]["expires"]
+            if time.time() < expires:
+                continue
+            reply = AuthManager(load_token()).sign(
+                {"error": "Operation timed out or Blender stopped responding"},
+                sequence=message["sequence"],
+                nonce=message["nonce"],
+            )
+            put(active.with_suffix(".reply"), reply)
+            active.unlink(missing_ok=True)
+            recovered += 1
+        except (OSError, json.JSONDecodeError, KeyError, PermissionError):
+            continue
+    return recovered
+
+
+def start_watchdog(host: str) -> None:
+    if host in _watchdogs:
+        return
+    _watchdogs.add(host)
+
+    def watchdog() -> None:
+        while True:
+            recover_stale(host)
+            time.sleep(.25)
+
+    thread = threading.Thread(target=watchdog, daemon=True, name=f"archviz-{host}-watchdog")
+    thread.start()
 
 def poll(host, dispatch):
     d = folder(host)

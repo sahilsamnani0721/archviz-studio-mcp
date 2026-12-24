@@ -31,7 +31,11 @@ class AllToolsTests(unittest.IsolatedAsyncioTestCase):
                     failures = []
 
                     async def call(name, args):
-                        result = await client.call_tool(name, args)
+                        try:
+                            result = await asyncio.wait_for(client.call_tool(name, args), timeout=30)
+                        except asyncio.TimeoutError:
+                            failures.append((name, "30-second tool timeout"))
+                            return None
                         if result.isError:
                             failures.append((name, result.content[0].text))
                             return None
@@ -51,7 +55,7 @@ class AllToolsTests(unittest.IsolatedAsyncioTestCase):
                     # Create a stable state for the 264 generated tools.
                     await generated("object_create", {"name": "TestObject", "shape": "cube", "dimensions": [2, 3, 4]})
                     await generated("object_create", {"name": "BooleanCutter", "shape": "cube", "location": [0, 0, 1]})
-                    await generated("mesh_create", {"name": "TestMesh", "shape": "cylinder", "vertices": 32})
+                    await generated("mesh_create", {"name": "TestMesh", "shape": "cylinder"})
                     await generated("boolean_create", {"name": "TestObject", "target": "BooleanCutter", "operation": "DIFFERENCE"})
                     await generated("modifier_create", {"name": "TestObject", "type": "BEVEL", "settings": {"width": .1}})
                     await generated("architect_create", {"name": "TestRoom", "template": "room", "dimensions": [4, 5, 3]})
@@ -67,10 +71,10 @@ class AllToolsTests(unittest.IsolatedAsyncioTestCase):
                     await generated("curve_create", {"name": "TestCurve", "kind": "bezier"})
                     await generated("physics_create", {"name": "TestObject", "kind": "rigid"})
                     await generated("render_create", {"engine": "BLENDER_EEVEE", "width": 64, "height": 64, "samples": 8})
-                    await generated("compositor_create", {"name": "TestComposite", "node_type": "CompositorNodeRLayers"})
+                    await generated("compositor_create", {"name": "TestComposite", "node_type": "CompositorNodeBrightContrast"})
                     await generated("sequencer_create", {"name": "TestStrip", "kind": "color", "start": 1, "end": 10})
                     await generated("file_create", {"path": str(Path(home) / "test.blend")})
-                    await generated("asset_create", {"root": str(Path(home) / "assets"), "name": "Oak", "tags": ["wood"]})
+                    await generated("asset_create", {"root": str(Path(home) / "assets"), "name": "Oak", "path": str(Path(home) / "assets" / "Oak.png"), "tags": ["wood"]})
                     await generated("workflow_create", {"kind": "plan", "steps": ["blockout", "materials"]})
                     await generated("scene_create", {"name": "TestCollection", "kind": "collection"})
                     await generated("scene_create", {"name": "DeleteScene", "kind": "scene"})
@@ -80,10 +84,14 @@ class AllToolsTests(unittest.IsolatedAsyncioTestCase):
                     temp_asset.write_bytes(b"\x89PNG\r\n\x1a\n")
                     temp_delete = Path(home) / "delete.blend"
                     temp_delete.write_bytes(b"test")
+                    domain_obj = Path(home) / "domain.obj"
+                    domain_obj.write_text("o Test\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")
                     temp_render = Path(home) / "render.png"
                     temp_render.write_bytes(b"test")
 
                     # Exercise every generated tool with valid domain-specific arguments.
+                    resume = os.getenv("ALL_TOOLS_RESUME", "")
+                    started = not resume
                     for domain in (
                         "scene", "object", "mesh", "boolean", "modifier", "architect",
                         "material", "uv", "geometry", "lighting", "camera", "animation",
@@ -95,6 +103,11 @@ class AllToolsTests(unittest.IsolatedAsyncioTestCase):
                             "query", "list", "import", "export", "validate", "backup",
                         ):
                             name = f"{domain}_{action}"
+                            if not started:
+                                if name == resume:
+                                    started = True
+                                else:
+                                    continue
                             args = {}
                             if action == "get_info":
                                 if domain in {"object", "mesh", "material", "boolean", "modifier", "architect", "uv", "geometry", "lighting", "camera", "animation", "rigging", "sculpt", "curve", "physics", "compositor", "sequencer", "file", "asset", "workflow"}:
@@ -127,7 +140,7 @@ class AllToolsTests(unittest.IsolatedAsyncioTestCase):
                                     "curve": {"name": "CreatedCurve", "kind": "bezier"},
                                     "physics": {"name": "TestObject", "kind": "rigid"},
                                     "render": {"engine": "BLENDER_EEVEE", "width": 64, "height": 64},
-                                    "compositor": {"name": "CreatedComposite", "node_type": "CompositorNodeRLayers"},
+                                    "compositor": {"name": "CreatedComposite", "node_type": "CompositorNodeBrightContrast"},
                                     "sequencer": {"name": "CreatedStrip", "kind": "color", "start": 1, "end": 10},
                                     "file": {"path": str(Path(home) / "created.blend")},
                                     "asset": {"root": str(Path(home) / "assets"), "name": "CreatedAsset", "tags": ["test"]},
@@ -152,7 +165,7 @@ class AllToolsTests(unittest.IsolatedAsyncioTestCase):
                                     "curve": {"name": "TestCurve", "location": [0, 0, 0]},
                                     "physics": {"name": "TestObject", "settings": {"mass": 2}},
                                     "render": {"engine": "BLENDER_EEVEE", "width": 64, "height": 64},
-                                    "compositor": {"node": "TestComposite", "inputs": {"Fac": .5}},
+                                    "compositor": {"node": "TestComposite", "inputs": {"Brightness": .5}},
                                     "sequencer": {"name": "TestStrip", "settings": {"blend_type": "ALPHA_OVER"}},
                                     "file": {"path": str(Path(home) / "test.blend")},
                                     "asset": {"path": str(temp_asset), "tags": ["updated"]},
@@ -181,7 +194,7 @@ class AllToolsTests(unittest.IsolatedAsyncioTestCase):
                                     "sequencer": {"name": "TestStrip"},
                                     "file": {"path": str(temp_delete)},
                                     "asset": {"path": str(temp_asset)},
-                                    "workflow": {"name": "DeleteCheckpoint"},
+                                    "workflow": {"name": str(Path(home) / "checkpoints" / "DeleteCheckpoint.blend")},
                                 }[domain]
                             elif action == "apply":
                                 args = {
@@ -217,9 +230,9 @@ class AllToolsTests(unittest.IsolatedAsyncioTestCase):
                                     "curve": {"name": "TestCurve", "settings": {"hide_render": False}},
                                     "physics": {"name": "TestObject", "settings": {"mass": 3}},
                                     "render": {"engine": "BLENDER_EEVEE", "width": 64, "height": 64},
-                                    "compositor": {"node": "TestComposite", "inputs": {"Fac": .25}},
+                                    "compositor": {"node": "TestComposite", "inputs": {"Brightness": .25}},
                                     "sequencer": {"name": "TestStrip", "settings": {"blend_type": "ALPHA_OVER"}},
-                                    "file": {"name": "TestObject", "settings": {"hide_render": False}},
+                                    "file": {"path": str(Path(home) / "test.blend")},
                                     "asset": {"path": str(temp_asset), "tags": ["configured"]},
                                     "workflow": {"kind": "plan", "steps": ["lighting"]},
                                 }[domain]
@@ -239,6 +252,8 @@ class AllToolsTests(unittest.IsolatedAsyncioTestCase):
                             elif action in {"import", "export"}:
                                 args = {"path": str(Path(home) / "domain.obj")}
                             elif action == "validate":
+                                if domain == "curve":
+                                    await generated("curve_create", {"name": "TestCurve", "kind": "bezier"})
                                 args = {"name": {
                                     "object": "TestObject", "mesh": "TestMesh", "boolean": "TestObject",
                                     "modifier": "TestObject", "architect": "TestRoom_floor", "material": "TestObject",
@@ -251,6 +266,23 @@ class AllToolsTests(unittest.IsolatedAsyncioTestCase):
                                 }.get(domain, {})}
                             elif action == "backup":
                                 args = {"path": str(Path(home) / "backups"), "name": f"{domain}-backup"}
+                            if name == "physics_apply":
+                                await generated("physics_create", {"name": "TestObject", "kind": "rigid"})
+                            if name in {"curve_apply", "curve_configure", "curve_query"}:
+                                await generated("curve_create", {"name": "TestCurve", "kind": "bezier"})
+                            if name == "compositor_configure":
+                                await generated("compositor_create", {"name": "TestComposite", "node_type": "CompositorNodeBrightContrast"})
+                            if name == "compositor_apply":
+                                await generated("compositor_create", {"name": "TestComposite", "node_type": "CompositorNodeBrightContrast"})
+                            if name == "sequencer_apply":
+                                await generated("sequencer_create", {"name": "TestStrip", "kind": "color", "start": 1, "end": 10})
+                            if name == "asset_edit":
+                                await generated("asset_create", {"root": str(Path(home) / "assets"), "name": "Oak", "path": str(Path(home) / "assets" / "Oak.png"), "tags": ["wood"]})
+                            if name in {"asset_apply", "asset_configure"}:
+                                await generated("asset_create", {"root": str(Path(home) / "assets"), "name": "Oak", "path": str(Path(home) / "assets" / "Oak.png"), "tags": ["wood"]})
+                                temp_asset.write_bytes(b"\x89PNG\r\n\x1a\n")
+                            if name == "workflow_query":
+                                await generated("workflow_backup", {"path": str(Path(home) / "checkpoints"), "name": "DeleteCheckpoint"})
                             await generated(name, args)
 
                     self.assertEqual(failures, [], "\n".join(f"{name}: {error}" for name, error in failures))

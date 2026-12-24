@@ -6,13 +6,14 @@ import sys
 import bpy
 from mathutils import Vector, Matrix
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from bridge import poll
+from bridge import poll, start_watchdog
 from checkpoints import checkpoint_path, list_checkpoints
 from security import rotate_token
 from studio import stage,finish,render
 from geometry import mesh, validate
 
 rotate_token()
+start_watchdog("blender")
 
 def dispatch(action, p):
     scene = bpy.context.scene

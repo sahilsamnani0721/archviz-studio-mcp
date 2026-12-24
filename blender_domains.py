@@ -13,6 +13,13 @@ def _require(args: dict, key: str):
     return value
 
 
+def _workflow_path(name: str) -> Path:
+    path = Path(name).expanduser()
+    if path.suffix.lower() == ".blend":
+        return path.resolve()
+    return (Path.home() / ".archviz-studio-mcp" / "blender" / "checkpoints" / (name + ".blend")).resolve()
+
+
 def _object(bpy, args: dict):
     name = args.get("name")
     obj = bpy.data.objects.get(name) if name else bpy.context.object
@@ -390,7 +397,7 @@ def _create_workflow(bpy, args: dict):
 
 def _create_domain(bpy, domain: str, args: dict):
     if domain in {"object", "mesh"}:
-        obj = _create_custom_mesh(bpy, args) if args.get("vertices") else _create_primitive(bpy, args)
+        obj = _create_custom_mesh(bpy, args) if args.get("vertices") and args.get("faces") else _create_primitive(bpy, args)
         return {"created": obj.name, "domain": domain}
     if domain == "architect":
         return _create_architect(bpy, args)
@@ -483,6 +490,116 @@ def _create_domain(bpy, domain: str, args: dict):
 
 
 def _edit_domain(bpy, domain: str, args: dict):
+    if domain == "scene":
+        scene = bpy.context.scene
+        collection = bpy.data.collections.get(args.get("name")) if args.get("name") else None
+        if collection:
+            collection.name = str(args.get("rename", collection.name))
+        for key in ("frame_start", "frame_end"):
+            if key in args:
+                setattr(scene, key, int(args[key]))
+        if "render.fps" in args:
+            scene.render.fps = int(args["render.fps"])
+        if "unit_settings.system" in args:
+            scene.unit_settings.system = args["unit_settings.system"]
+        return {"edited": collection.name if collection else scene.name}
+    if domain == "material":
+        mat = bpy.data.materials.get(args.get("name"))
+        if mat is None:
+            raise ValueError("Material not found")
+        mat.use_nodes = True
+        bsdf = mat.node_tree.nodes.get("Principled BSDF")
+        for key, value in args.get("inputs", {}).items():
+            if key not in bsdf.inputs:
+                raise ValueError(f"Unknown material input: {key}")
+            bsdf.inputs[key].default_value = value
+        return {"edited": mat.name}
+    if domain == "lighting":
+        obj = _object(bpy, args)
+        obj.data.energy = float(args.get("energy", obj.data.energy))
+        obj.data.color = args.get("color", list(obj.data.color))
+        if "size" in args and hasattr(obj.data, "size"):
+            obj.data.size = float(args["size"])
+        return {"edited": obj.name}
+    if domain == "camera":
+        obj = _object(bpy, args)
+        obj.data.lens = float(args.get("lens", obj.data.lens))
+        obj.data.sensor_width = float(args.get("sensor_width", obj.data.sensor_width))
+        obj.data.shift_y = float(args.get("shift_y", obj.data.shift_y))
+        obj.data.dof.use_dof = bool(args.get("dof", obj.data.dof.use_dof))
+        return {"edited": obj.name}
+    if domain == "animation":
+        obj = _object(bpy, args)
+        if obj.animation_data and obj.animation_data.action:
+            for fcurve in obj.animation_data.action.fcurves:
+                for point in fcurve.keyframe_points:
+                    point.interpolation = args.get("interpolation", point.interpolation)
+        return {"edited": obj.name}
+    if domain == "sculpt":
+        obj = _object(bpy, args)
+        mode = args.get("mode", "SCULPT").upper()
+        if mode not in {"SCULPT", "OBJECT", "EDIT"}:
+            raise ValueError("Sculpt mode must be SCULPT, OBJECT or EDIT")
+        bpy.context.view_layer.objects.active = obj
+        obj.select_set(True)
+        bpy.ops.object.mode_set(mode=mode)
+        return {"edited": obj.name, "mode": mode}
+    if domain == "physics":
+        obj = _object(bpy, args)
+        target = obj.rigid_body if obj.rigid_body else (obj.modifiers[-1] if obj.modifiers else None)
+        if target is None:
+            raise ValueError("Physics data not found")
+        for key, value in args.get("settings", {}).items():
+            if not hasattr(target, key):
+                raise ValueError(f"Unknown physics setting: {key}")
+            setattr(target, key, value)
+        return {"edited": obj.name}
+    if domain == "render":
+        return _create_render(bpy, args)
+    if domain == "compositor":
+        node = _compositor_tree(bpy).nodes.get(args.get("node"))
+        if node is None:
+            raise ValueError("Compositor node not found")
+        for key, value in args.get("inputs", {}).items():
+            if key not in node.inputs:
+                raise ValueError(f"Unknown compositor input: {key}")
+            node.inputs[key].default_value = value
+        return {"edited": node.name}
+    if domain == "sequencer":
+        strip = bpy.context.scene.sequence_editor.strips.get(args.get("name")) if bpy.context.scene.sequence_editor else None
+        if strip is None:
+            raise ValueError("Sequencer strip not found")
+        for key, value in args.get("settings", {}).items():
+            if not hasattr(strip, key):
+                raise ValueError(f"Unknown sequencer setting: {key}")
+            setattr(strip, key, value)
+        return {"edited": strip.name}
+    if domain == "file":
+        path = Path(_require(args, "path")).resolve()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        bpy.ops.wm.save_as_mainfile(filepath=str(path))
+        return {"edited": str(path)}
+    if domain == "asset":
+        path = str(args.get("path", ""))
+        root = Path(path).resolve().parent if path else Path(args.get("root") or (Path.home() / "ArchvizAssets")).resolve()
+        index = root / "asset_index.json"
+        entries = json.loads(index.read_text()) if index.exists() else []
+        path = str(args.get("path", ""))
+        match = next((entry for entry in entries if entry.get("path") == path), None)
+        if match is None:
+            match = next((entry for entry in entries if Path(str(entry.get("path", ""))).name == Path(path).name), None)
+        if match is None:
+            match = {"name": Path(path).stem, "tags": [], "path": path}
+            entries.append(match)
+        match["tags"] = args.get("tags", match.get("tags", []))
+        match["name"] = args.get("name", match.get("name"))
+        index.write_text(json.dumps(entries, indent=2))
+        return {"edited": path}
+    if domain == "workflow":
+        steps = args.get("steps")
+        if not isinstance(steps, list) or not steps:
+            raise ValueError("Workflow steps must be a non-empty list")
+        return {"edited": "workflow", "steps": steps}
     obj = _object(bpy, args)
     if domain == "mesh" and args.get("operation"):
         bpy.context.view_layer.objects.active = obj
@@ -602,6 +719,25 @@ def _domain_info(bpy, domain: str, args: dict):
         return {"name": mat.name, "use_nodes": mat.use_nodes, "users": mat.users}
     if domain == "render":
         return {"engine": scene.render.engine, "resolution": [scene.render.resolution_x, scene.render.resolution_y], "percentage": scene.render.resolution_percentage}
+    if domain == "compositor":
+        node = _compositor_tree(bpy).nodes.get(args.get("name"))
+        if node is None:
+            raise ValueError("Compositor node not found")
+        return {"name": node.name, "type": node.bl_idname, "inputs": [socket.name for socket in node.inputs]}
+    if domain == "sequencer":
+        strip = bpy.context.scene.sequence_editor.strips.get(args.get("name")) if bpy.context.scene.sequence_editor else None
+        if strip is None:
+            raise ValueError("Sequencer strip not found")
+        return {"name": strip.name, "type": strip.type, "frame_start": strip.frame_start, "frame_final_end": strip.frame_final_end}
+    if domain == "file":
+        path = Path(args.get("name") or _require(args, "path")).resolve()
+        return {"path": str(path), "exists": path.is_file(), "size": path.stat().st_size if path.is_file() else 0}
+    if domain == "asset":
+        path = Path(args.get("name") or _require(args, "path")).resolve()
+        return {"path": str(path), "exists": path.is_file(), "suffix": path.suffix.lower()}
+    if domain == "workflow":
+        path = _workflow_path(args.get("name") or _require(args, "path"))
+        return {"path": str(path), "exists": path.is_file()}
     return {"domain": domain, "scene": scene.name, "objects": len(scene.objects)}
 
 
@@ -626,6 +762,34 @@ def _domain_list(bpy, domain: str, args: dict):
     elif domain == "asset":
         root = Path(args.get("root") or (Path.home() / "ArchvizAssets")).resolve()
         return {"assets": sorted(p.name for p in root.iterdir() if p.is_file())} if root.exists() else {"assets": []}
+    elif domain == "compositor":
+        return {"nodes": sorted(node.name for node in _compositor_tree(bpy).nodes)}
+    elif domain == "sequencer":
+        if not scene.sequence_editor:
+            return {"strips": []}
+        return {"strips": sorted(strip.name for strip in scene.sequence_editor.strips)}
+    elif domain == "file":
+        root = Path(args.get("root") or (Path.home() / ".archviz-studio-mcp" / "blender")).resolve()
+        return {"files": sorted(p.name for p in root.iterdir() if p.is_file())} if root.exists() else {"files": []}
+    elif domain == "workflow":
+        root = Path(args.get("root") or (Path.home() / ".archviz-studio-mcp" / "blender" / "checkpoints")).resolve()
+        return {"checkpoints": sorted(p.stem for p in root.glob("*.blend"))} if root.exists() else {"checkpoints": []}
+    elif domain == "render":
+        return {"render": {"engine": scene.render.engine, "resolution": [scene.render.resolution_x, scene.render.resolution_y], "percentage": scene.render.resolution_percentage}}
+    elif domain == "boolean":
+        objects = [obj for obj in scene.objects if any(mod.type == "BOOLEAN" for mod in obj.modifiers)]
+    elif domain == "modifier":
+        objects = [obj for obj in scene.objects if obj.modifiers]
+    elif domain == "uv":
+        objects = [obj for obj in scene.objects if obj.type == "MESH" and obj.data.uv_layers]
+    elif domain == "geometry":
+        objects = [obj for obj in scene.objects if any(mod.type == "NODES" for mod in obj.modifiers)]
+    elif domain == "animation":
+        objects = [obj for obj in scene.objects if obj.animation_data and obj.animation_data.action]
+    elif domain == "physics":
+        objects = [obj for obj in scene.objects if obj.rigid_body or any(mod.type in {"CLOTH", "SOFT_BODY", "COLLISION"} for mod in obj.modifiers)]
+    elif domain == "sculpt":
+        objects = [obj for obj in scene.objects if obj.type == "MESH"]
     else:
         objects = scene.objects
     kind = args.get("type")
@@ -635,6 +799,39 @@ def _domain_list(bpy, domain: str, args: dict):
 
 
 def _domain_query(bpy, domain: str, args: dict):
+    if domain == "scene":
+        scene = bpy.context.scene
+        collection = bpy.data.collections.get(args.get("name"))
+        if collection:
+            return {"name": collection.name, "objects": len(collection.objects), "children": len(collection.children)}
+        return {"name": scene.name, "frame": scene.frame_current, "frame_start": scene.frame_start, "frame_end": scene.frame_end}
+    if domain == "render":
+        scene = bpy.context.scene
+        return {"engine": scene.render.engine, "resolution": [scene.render.resolution_x, scene.render.resolution_y], "percentage": scene.render.resolution_percentage, "samples": scene.cycles.samples if scene.render.engine == "CYCLES" else None}
+    if domain == "compositor":
+        node = _compositor_tree(bpy).nodes.get(args.get("name"))
+        if node is None:
+            raise ValueError("Compositor node not found")
+        inputs = {}
+        for socket in node.inputs:
+            if hasattr(socket, "default_value"):
+                value = socket.default_value
+                inputs[socket.name] = list(value) if hasattr(value, "__iter__") and not isinstance(value, (str, bytes)) else value
+        return {"name": node.name, "type": node.bl_idname, "inputs": inputs}
+    if domain == "sequencer":
+        strip = bpy.context.scene.sequence_editor.strips.get(args.get("name")) if bpy.context.scene.sequence_editor else None
+        if strip is None:
+            raise ValueError("Sequencer strip not found")
+        return {"name": strip.name, "type": strip.type, "frame_start": strip.frame_start, "frame_final_end": strip.frame_final_end}
+    if domain == "file":
+        path = Path(args.get("name") or _require(args, "path")).resolve()
+        return {"path": str(path), "exists": path.is_file(), "size": path.stat().st_size if path.is_file() else 0}
+    if domain == "asset":
+        path = Path(args.get("name") or _require(args, "path")).resolve()
+        return {"path": str(path), "exists": path.is_file(), "suffix": path.suffix.lower()}
+    if domain == "workflow":
+        path = _workflow_path(args.get("name") or _require(args, "path"))
+        return {"path": str(path), "exists": path.is_file()}
     obj = _object(bpy, args)
     if domain == "mesh":
         return {"name": obj.name, **_validate_mesh(obj)}
@@ -655,8 +852,37 @@ def _domain_validate(bpy, domain: str, args: dict):
         missing = [img.name for img in bpy.data.images if img.filepath and not Path(bpy.path.abspath(img.filepath)).is_file()]
         return {"valid": not missing, "missing_images": missing}
     if domain == "asset":
-        path = Path(_require(args, "path")).resolve()
+        path = Path(args.get("name") or _require(args, "path")).resolve()
         return {"valid": path.is_file(), "path": str(path), "suffix": path.suffix.lower()}
+    if domain == "render":
+        scene = bpy.context.scene
+        valid = scene.render.resolution_x > 0 and scene.render.resolution_y > 0
+        return {"valid": valid, "engine": scene.render.engine, "resolution": [scene.render.resolution_x, scene.render.resolution_y]}
+    if domain == "compositor":
+        node = _compositor_tree(bpy).nodes.get(args.get("name"))
+        return {"valid": node is not None, "name": args.get("name")}
+    if domain == "sequencer":
+        strip = bpy.context.scene.sequence_editor.strips.get(args.get("name")) if bpy.context.scene.sequence_editor else None
+        return {"valid": strip is not None, "name": args.get("name")}
+    if domain == "file":
+        path = Path(args.get("name") or _require(args, "path")).resolve()
+        return {"valid": path.is_file(), "path": str(path), "suffix": path.suffix.lower()}
+    if domain == "workflow":
+        path = _workflow_path(args.get("name") or _require(args, "path"))
+        return {"valid": path.is_file(), "path": str(path)}
+    if domain == "curve":
+        obj = _object(bpy, args)
+        if obj.type == "CURVE":
+            return {
+                "valid": len(obj.data.splines) > 0,
+                "name": obj.name,
+                "splines": len(obj.data.splines),
+                "points": sum(len(spline.points) for spline in obj.data.splines),
+                "dimensions": obj.data.dimensions,
+            }
+        if obj.type == "FONT":
+            return {"valid": bool(obj.data.body), "name": obj.name, "text": obj.data.body}
+        raise ValueError("Curve validation requires a curve or text object")
     obj = _object(bpy, args)
     return {"valid": obj.name in bpy.context.scene.objects, "name": obj.name, "type": obj.type}
 
@@ -672,6 +898,25 @@ def _domain_apply(bpy, domain: str, args: dict):
         return {"applied": str(path), "domain": domain}
     if domain == "workflow":
         return {"applied": _save_copy(bpy, args), "domain": domain}
+    if domain == "file":
+        path = Path(_require(args, "path")).resolve()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        bpy.ops.wm.save_as_mainfile(filepath=str(path))
+        return {"applied": str(path), "domain": domain}
+    if domain == "render":
+        scene = bpy.context.scene
+        if args.get("write_still", True):
+            bpy.ops.render.render(write_still=True)
+        return {"applied": scene.name, "domain": domain}
+    if domain == "sequencer":
+        scene = bpy.context.scene
+        if not scene.sequence_editor:
+            raise ValueError("Sequencer editor not found")
+        strip = scene.sequence_editor.strips.get(args.get("name"))
+        if strip is None:
+            raise ValueError("Sequencer strip not found")
+        scene.sequence_editor.strips.update()
+        return {"applied": strip.name, "domain": domain}
     obj = _object(bpy, args)
     bpy.context.view_layer.objects.active = obj
     obj.select_set(True)
@@ -716,15 +961,18 @@ def _domain_apply(bpy, domain: str, args: dict):
     elif domain == "modifier" and obj.modifiers:
         bpy.ops.object.modifier_apply(modifier=obj.modifiers[-1].name)
     elif domain == "physics":
-        bpy.ops.ptcache.bake(bake=True)
+        if obj.rigid_body:
+            bpy.ops.rigidbody.object_add()
+        elif obj.modifiers:
+            bpy.ops.ptcache.bake(bake=True)
+        else:
+            raise ValueError("No physics data to apply")
     elif domain == "render":
         bpy.ops.render.render(write_still=bool(args.get("write_still", True)))
     elif domain == "curve" and obj.type in {"CURVE", "FONT"}:
         bpy.ops.object.convert(target="MESH")
     elif domain == "sculpt":
         bpy.ops.object.voxel_remesh()
-    elif domain == "file":
-        bpy.ops.wm.save_as_mainfile(filepath=str(_require(args, "path")))
     return {"applied": obj.name, "domain": domain}
 
 
@@ -743,6 +991,42 @@ def _domain_configure(bpy, domain: str, args: dict):
                 else:
                     setattr(scene, key, args[key])
         return {"configured": scene.name}
+    if domain == "file":
+        path = Path(args.get("path") or _require(args, "name")).resolve()
+        if not path.is_file():
+            raise ValueError("File not found")
+        if path.suffix.lower() == ".blend":
+            bpy.ops.wm.open_mainfile(filepath=str(path))
+        return {"configured": str(path)}
+    if domain == "asset":
+        path = Path(_require(args, "path")).resolve()
+        if not path.is_file():
+            raise ValueError("Asset not found")
+        root = path.parent
+        index = root / "asset_index.json"
+        entries = json.loads(index.read_text()) if index.exists() else []
+        match = next((entry for entry in entries if entry.get("path") == str(path)), None)
+        if match is None:
+            match = next((entry for entry in entries if Path(str(entry.get("path", ""))).name == path.name), None)
+        if match is None:
+            raise ValueError("Asset index entry not found")
+        match["tags"] = args.get("tags", match.get("tags", []))
+        index.write_text(json.dumps(entries, indent=2))
+        return {"configured": str(path)}
+    if domain == "render":
+        return _create_render(bpy, args)
+    if domain == "sequencer":
+        scene = bpy.context.scene
+        if not scene.sequence_editor:
+            raise ValueError("Sequencer editor not found")
+        strip = scene.sequence_editor.strips.get(args.get("name"))
+        if strip is None:
+            raise ValueError("Sequencer strip not found")
+        for key, value in args.get("settings", {}).items():
+            if not hasattr(strip, key):
+                raise ValueError(f"Unknown sequencer setting: {key}")
+            setattr(strip, key, value)
+        return {"configured": strip.name, "domain": domain}
     obj = _object(bpy, args)
     if domain == "material":
         mat = obj.active_material
@@ -770,12 +1054,12 @@ def _domain_configure(bpy, domain: str, args: dict):
                     point.interpolation = args.get("interpolation", point.interpolation)
     elif domain == "physics":
         for key, value in args.get("settings", {}).items():
-            target = obj.rigid_body if obj.rigid_body else obj.modifiers[-1]
+            target = obj.rigid_body if obj.rigid_body else (obj.modifiers[-1] if obj.modifiers else None)
+            if target is None:
+                raise ValueError("Physics data not found")
             if not hasattr(target, key):
                 raise ValueError(f"Unknown physics setting: {key}")
             setattr(target, key, value)
-    elif domain == "render":
-        return _create_render(bpy, args)
     elif domain == "compositor":
         node = _compositor_tree(bpy).nodes.get(args.get("node"))
         if node is None:
@@ -784,14 +1068,6 @@ def _domain_configure(bpy, domain: str, args: dict):
             if key not in node.inputs:
                 raise ValueError(f"Unknown compositor input: {key}")
             node.inputs[key].default_value = value
-    elif domain == "sequencer":
-        strip = bpy.context.scene.sequence_editor.strips.get(args.get("name"))
-        if strip is None:
-            raise ValueError("Sequencer strip not found")
-        for key, value in args.get("settings", {}).items():
-            if not hasattr(strip, key):
-                raise ValueError(f"Unknown sequencer setting: {key}")
-            setattr(strip, key, value)
     elif domain == "workflow":
         return {"configured": "workflow", "steps": args.get("steps", [])}
     else:
@@ -809,6 +1085,29 @@ def _delete_domain(bpy, domain: str, args: dict):
             raise ValueError("Scene not found")
         bpy.data.scenes.remove(scene)
         return {"deleted": scene.name}
+    if domain == "compositor":
+        node = _compositor_tree(bpy).nodes.get(args.get("node"))
+        if node is None:
+            raise ValueError("Compositor node not found")
+        name = node.name
+        _compositor_tree(bpy).nodes.remove(node)
+        return {"deleted": name}
+    if domain == "sequencer":
+        scene = bpy.context.scene
+        if not scene.sequence_editor:
+            raise ValueError("Sequencer editor not found")
+        strip = scene.sequence_editor.strips.get(args.get("name"))
+        if strip is None:
+            raise ValueError("Sequencer strip not found")
+        name = strip.name
+        scene.sequence_editor.strips.remove(strip)
+        return {"deleted": name}
+    if domain == "workflow":
+        path = _workflow_path(_require(args, "name"))
+        if not path.is_file():
+            raise ValueError("Workflow checkpoint not found")
+        path.unlink()
+        return {"deleted": str(path)}
     obj = _object(bpy, args)
     name = obj.name
     if domain == "material":
@@ -823,12 +1122,78 @@ def _delete_domain(bpy, domain: str, args: dict):
             raise ValueError("Modifier not found")
         obj.modifiers.remove(mod)
         return {"deleted": mod.name}
-    if domain == "compositor":
-        node = _compositor_tree(bpy).nodes.get(args.get("node"))
-        if node is None:
-            raise ValueError("Compositor node not found")
-        _compositor_tree(bpy).nodes.remove(node)
-        return {"deleted": node.name}
+    if domain == "boolean":
+        mod = obj.modifiers.get(args.get("modifier", "Boolean"))
+        if mod is None:
+            mod = next((item for item in obj.modifiers if item.type == "BOOLEAN"), None)
+        if mod is None:
+            raise ValueError("Boolean modifier not found")
+        obj.modifiers.remove(mod)
+        return {"deleted": mod.name}
+    if domain == "uv":
+        uv = obj.data.uv_layers.get(args.get("uv_name"))
+        if uv is None:
+            uv = obj.data.uv_layers.active
+        if uv is None:
+            raise ValueError("UV map not found")
+        obj.data.uv_layers.remove(uv)
+        return {"deleted": uv.name}
+    if domain == "geometry":
+        mod = obj.modifiers.get(args.get("modifier"))
+        if mod is None:
+            mod = next((item for item in obj.modifiers if item.type == "NODES"), None)
+        if mod is None:
+            raise ValueError("Geometry Nodes modifier not found")
+        obj.modifiers.remove(mod)
+        return {"deleted": mod.name}
+    if domain == "animation":
+        if obj.animation_data is None:
+            raise ValueError("Animation data not found")
+        bpy.data.actions.remove(obj.animation_data.action)
+        return {"deleted": obj.name}
+    if domain == "physics":
+        if obj.rigid_body:
+            bpy.ops.rigidbody.object_remove()
+        for mod in list(obj.modifiers):
+            if mod.type in {"CLOTH", "SOFT_BODY", "COLLISION"}:
+                obj.modifiers.remove(mod)
+        return {"deleted": obj.name}
+    if domain == "render":
+        path = Path(_require(args, "path")).resolve()
+        if not path.is_file():
+            raise ValueError("Render output not found")
+        path.unlink()
+        return {"deleted": str(path)}
+    if domain == "sequencer":
+        strip = bpy.context.scene.sequence_editor.strips.get(args.get("name")) if bpy.context.scene.sequence_editor else None
+        if strip is None:
+            raise ValueError("Sequencer strip not found")
+        bpy.context.scene.sequence_editor.strips.remove(strip)
+        return {"deleted": strip.name}
+    if domain == "file":
+        path = Path(_require(args, "path")).resolve()
+        if not path.is_file():
+            raise ValueError("File not found")
+        path.unlink()
+        return {"deleted": str(path)}
+    if domain == "asset":
+        path = Path(_require(args, "path")).resolve()
+        if not path.is_file():
+            raise ValueError("Asset not found")
+        path.unlink()
+        root = path.parent
+        index = root / "asset_index.json"
+        if index.exists():
+            entries = json.loads(index.read_text())
+            entries = [entry for entry in entries if entry.get("path") != str(path)]
+            index.write_text(json.dumps(entries, indent=2))
+        return {"deleted": str(path)}
+    if domain == "workflow":
+        path = _workflow_path(_require(args, "name"))
+        if not path.is_file():
+            raise ValueError("Workflow checkpoint not found")
+        path.unlink()
+        return {"deleted": str(path)}
     bpy.data.objects.remove(obj, do_unlink=True)
     return {"deleted": name, "domain": domain}
 
