@@ -14,3 +14,4 @@ catalog_cache/
 progress.json
 runtime/
 tmp*/
+proof/

@@ -83,7 +83,7 @@ def read_photo(filename,encoded):
     if encoded:
         if len(encoded)>12000000:raise ValueError("Use a smaller attachment")
         src=io.BytesIO(base64.b64decode(encoded,validate=True))
-    elif filename=="demo":src=ROOT/"Bedroom-Demo.png"
+    elif filename=="demo":return Image.new("RGB",(96,64),(160,138,115))
     else:
         root=(ROOT/"References").resolve()
         src=(root/filename).resolve()

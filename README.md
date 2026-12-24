@@ -36,5 +36,5 @@ Poly Haven supplies 1K materials, HDRIs and compatible glTF models. ambientCG su
 Automatic application accepts owned, CC0 and CC-BY with metadata. Preserve author attribution. The licence report covers tagged assets and flags untagged image materials for review. The report cannot establish rights for arbitrary existing scenes. Network requests on the Blender thread may pause the UI during downloads.
 
 ## Checks
-Run python -m unittest from the environment. Set BLENDER to the full executable path on other installations. STUDIO_CORE_ONLY=1 skips the Blender subprocess. Default tests produce no renders. STUDIO_RENDER=1 opts into the render path. Earlier sample images and scores are historical internal fixture results, not production ratings. Original project history is preserved on the main branch.
+Run python -m unittest from the environment. Set BLENDER to the full executable path on other installations. STUDIO_CORE_ONLY=1 skips the Blender subprocess. Default tests produce no renders. STUDIO_RENDER=1 opts into the render path. Historical scores apply only to the earlier internal fixtures. No demo photos or proof renders are bundled. The default demo input is an in-memory colour sample. Pass an actual filename for photo analysis. Original project history is preserved on the main branch.
 
