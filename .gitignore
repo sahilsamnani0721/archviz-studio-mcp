@@ -12,3 +12,5 @@ References/
 Runs/
 catalog_cache/
 progress.json
+runtime/
+tmp*/

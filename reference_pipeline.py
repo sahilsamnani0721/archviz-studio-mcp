@@ -43,7 +43,7 @@ def analyze(image: Image.Image) -> dict:
     width, height = image.size
     gray = image.convert("L")
     edges = gray.filter(ImageFilter.FIND_EDGES)
-    edge_data = list(edges.getdata())
+    edge_data = list(edges.tobytes())
     edge_density = sum(v > 35 for v in edge_data) / len(edge_data)
     horizon = max(range(height - 1), key=lambda y: sum(abs(gray.getpixel((x, y)) - gray.getpixel((x, y + 1))) for x in range(width)))
     mean = ImageStat.Stat(image).mean
@@ -57,19 +57,6 @@ def analyze(image: Image.Image) -> dict:
         "horizon": round(horizon / height, 4),
         "palette": _zones(image),
     }
-
-
-def _infer_plan(reference: dict) -> dict:
-    plan = json.loads((ROOT / "living.json").read_text())
-    width, height = reference["width"], reference["height"]
-    plan["resolution"] = [width, height]
-    plan["camera"][2] = max(24, min(72, round(35 + abs(reference["aspect"] - 1.5) * 10, 2)))
-    plan["camera"][3] = max(-.25, min(.25, (reference["horizon"] - .5) * .4))
-    for name, rgb in reference["palette"].items():
-        if name in plan["materials"]:
-            plan["materials"][name][0] = [min(.95, (v / 255) ** 2.2) for v in rgb]
-    plan["exposure"] = max(-2, min(2, math.log2(128 / max(1, reference["mean_luminance"]))))
-    return plan
 
 
 def _compare(reference: Image.Image, render: Image.Image) -> dict:
@@ -87,75 +74,71 @@ def _compare(reference: Image.Image, render: Image.Image) -> dict:
         "rmse": round(rmse, 3),
         "mean_absolute": round(sum(mean_abs) / 3, 3),
         "edge_rmse": round(edge_diff, 3),
-        "similarity_percent": round(max(0, 100 * (1 - rmse / 255)), 2),
     }
 
+import base64,io
+import library as lib
+from PIL import ImageOps
+def read_photo(filename,encoded):
+    if encoded:
+        if len(encoded)>12000000:raise ValueError("Use a smaller attachment")
+        src=io.BytesIO(base64.b64decode(encoded,validate=True))
+    elif filename=="demo":src=ROOT/"Bedroom-Demo.png"
+    else:
+        root=(ROOT/"References").resolve()
+        src=(root/filename).resolve()
+        if not src.is_relative_to(root) or src.suffix.lower() not in ('.jpg','.jpeg','.png','.webp'):
+            raise ValueError("Choose a photo inside References")
+    with Image.open(src) as im:
+        if min(im.size)<48 or im.width*im.height>24000000:raise ValueError("Use 48px to 24MP")
+        im=ImageOps.exif_transpose(im).convert("RGB")
+        im.thumbnail((1280,1280))
+        return im
+def picture(im):
+    d=lib.HOME/'previews'
+    d.mkdir(parents=True,exist_ok=True)
+    path=d/(uuid.uuid4().hex+'.png')
+    im.save(path)
+    return path.name
+def detail(im):
+    w,h=im.size
+    return im.crop((w//4,h//4,3*w//4,3*h//4))
+def online(query,photo=None):
+    hits=lib.search('polyhaven',query,'model',5)
+    choices=[]
+    for asset in hits:
+        try:
+            meta=lib.metadata("https://api.polyhaven.com/info/"+lib.key(asset))
+            folder=lib.CACHE/'thumbs'
+            folder.mkdir(exist_ok=True,parents=True)
+            path=folder/(asset+'.png')
+            info=dict(source='polyhaven',id=asset,licence='CC0',author=', '.join(meta['authors']))
+            lib.store(path,'https://cdn.polyhaven.com/asset_img/thumbs/'+asset+'.png?width=512&height=512',info)
+            with Image.open(path) as im:
+                rgba=im.convert("RGBA")
+                img=Image.new('RGB',rgba.size,(225,225,225))
+                img.paste(rgba,mask=rgba.getchannel('A'))
+            score=0
+            if photo:
+                diff=_compare(photo,img)
+                score=diff["rmse"]+.25*diff["edge_rmse"]
+            if '1k' in lib.metadata('https://api.polyhaven.com/files/'+asset).get('gltf',{}):
+                choices.append((score,asset,img,info))
+                if photo is None:break
+        except Exception:continue
+    if not choices:raise ValueError("No compatible model. Try a simple English category or use the local template.")
+    _,asset,im,info=min(choices,key=lambda a:a[0])
+    lib.record("polyhaven",asset,"model")
+    return im,dict(**info,url=lib.SITES['polyhaven']+asset,candidates=[c[1] for c in choices])
+def prepare(p):
+    photo=None if p['filename']=="web" else read_photo(p['filename'],p['image_base64'])
+    selected={}
+    if p.get('online') or photo is None:
+        thumb,selected=online(p.get('query','sofa'),photo)
+        if photo is None:photo=thumb
+    report=analyze(photo)
+    report.update(source=selected)
+    if p.get("show_images"):report.update(preview=picture(photo),detail=picture(detail(photo)))
+    return report
 
-def _refine(plan: dict, reference: dict, current: dict, metrics: dict) -> dict:
-    refined = json.loads(json.dumps(plan))
-    current_mean = current["mean_luminance"]
-    refined["exposure"] = max(-2, min(2, refined.get("exposure", 0) + math.log2(max(1, reference["mean_luminance"]) / max(1, current_mean))))
-    lens = refined["camera"][2]
-    refined["camera"][2] = max(24, min(72, lens * (1 + (current["edge_density"] - reference["edge_density"]) * .15)))
-    refined["camera"][3] = max(-.25, min(.25, refined["camera"][3] + (reference["horizon"] - current["horizon"]) * .12))
-    for name, rgb in reference["palette"].items():
-        if name not in refined["materials"]:
-            continue
-        current_rgb = current["palette"].get(name, rgb)
-        for i in range(3):
-            factor = max(.75, min(1.25, (rgb[i] + 1) / (current_rgb[i] + 1)))
-            refined["materials"][name][0][i] = max(0, min(.95, refined["materials"][name][0][i] * factor))
-    refined["correction"] = {
-        "previous_rmse": metrics["rmse"],
-        "edge_density_delta": round(current["edge_density"] - reference["edge_density"], 5),
-    }
-    return refined
 
-
-def run(source: Path, passes: int = 3, long_edge: int = 960) -> tuple[dict, Path]:
-    if not 1 <= passes <= 5 or not 256 <= long_edge <= 1600:
-        raise ValueError("passes must be 1-5 and long_edge 256-1600")
-    reference = _image(source)
-    reference_info = analyze(reference)
-    plan = _infer_plan(reference_info)
-    history = []
-    best = None
-    best_path = None
-    best_metrics = None
-    for step in range(passes):
-        token = uuid.uuid4().hex
-        path = folder("blender") / (token + ".png")
-        scale = long_edge / max(reference.size)
-        width, height = (round(v * scale) for v in reference.size)
-        data = dict(plan)
-        data.update(
-            resolution=[width, height],
-            samples=max(4, min(64, 8 + step * 4)),
-            blend=str(path.with_suffix(".blend")),
-            png=str(path),
-        )
-        request("blender", "reference_scene", data, 1800)
-        render = _image(path)
-        metrics = _compare(reference, render)
-        current_info = analyze(render)
-        history.append({
-            "step": step,
-            "metrics": metrics,
-            "reference": reference_info,
-            "render": current_info,
-        })
-        if best_metrics is None or metrics["rmse"] < best_metrics["rmse"]:
-            best, best_path, best_metrics = plan, path, metrics
-        plan = _refine(plan, reference_info, current_info, metrics)
-    report = {
-        "reference": reference_info,
-        "history": history,
-        "best": {
-            "step": history.index(min(history, key=lambda item: item["metrics"]["rmse"])),
-            "metrics": best_metrics,
-            "render_id": best_path.stem,
-            "blend": str(best_path.with_suffix(".blend")),
-        },
-        "limits": "The result is a close automated match. Hidden geometry, exact brand textures and exact topology cannot be inferred from one photo.",
-    }
-    return report, best_path
