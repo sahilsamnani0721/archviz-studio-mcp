@@ -1,7 +1,9 @@
 from bridge import folder
 from uuid import uuid4
 def stage(host,p,dispatch,save):
-    path=folder(host)/(uuid4().hex+(".blend" if host=="blender" else ".max"))
+    if host != "blender":
+        raise ValueError("Only Blender is supported")
+    path=folder(host)/(uuid4().hex+".blend")
     save(str(path))
     if not path.is_file(): raise RuntimeError("Backup failed")
     out=[{"backup":str(path)}]
@@ -73,24 +75,3 @@ def render(scene,p,f):
     r.filepath=p["path"]
     bpy.ops.render.render(write_still=True)
     return r.filepath
-
-def max_action(rt,action,p,dispatch):
-    import math
-    save=lambda path:rt.saveMaxFile(path,useNewFile=False,quiet=True)
-    if action=="batch": return stage("max",p,dispatch,save)
-    renderer=str(rt.classOf(rt.renderers.current)).lower().replace("_","").replace("-","")
-    if p["engine"]!="current" and p["engine"] not in renderer:
-        raise ValueError("Select requested installed renderer first")
-    stage("max",{"parts":[]},dispatch,save)
-    scale=float(rt.units.decodeValue("1cm"))
-    def point(k): return rt.Point3(*(x*scale for x in p[k]))
-    cam=rt.targetCamera(pos=point("eye_cm"),target=rt.Targetobject(pos=point("target_cm")))
-    cam.fov=math.degrees(2*math.atan(18/p["lens_mm"]))
-    try:
-        bitmap=rt.render(camera=cam,outputwidth=p["width"],outputheight=p["height"],outputfile=p["path"],vfb=False)
-        rt.close(bitmap)
-    finally:
-        target=cam.target
-        rt.delete(cam)
-        if rt.isValidNode(target): rt.delete(target)
-    return p["path"]

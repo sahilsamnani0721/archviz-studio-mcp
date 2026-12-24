@@ -7,11 +7,43 @@ import bpy
 from mathutils import Vector, Matrix
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bridge import poll
+from checkpoints import checkpoint_path, list_checkpoints
+from security import rotate_token
 from studio import stage,finish,render
 from geometry import mesh, validate
 
+rotate_token()
+
 def dispatch(action, p):
     scene = bpy.context.scene
+    if action == "domain":
+        from domain_dispatch import blender_domain
+        domain_action = p.get("op", "").split("_", 1)[-1]
+        if domain_action in {"create", "edit", "delete", "apply", "configure", "import"}:
+            undo_path = checkpoint_path("blender", "last_undo")
+            bpy.ops.wm.save_as_mainfile(filepath=str(undo_path), copy=True)
+        return blender_domain(p)
+    if action == "checkpoint":
+        path = checkpoint_path("blender", p["name"])
+        bpy.ops.wm.save_as_mainfile(filepath=str(path), copy=True)
+        if not path.is_file():
+            raise RuntimeError("Checkpoint backup failed")
+        return {"name": p["name"], "path": str(path)}
+    if action == "restore_checkpoint":
+        path = checkpoint_path("blender", p["name"])
+        if not path.is_file():
+            raise ValueError("Checkpoint not found")
+        bpy.ops.wm.open_mainfile(filepath=str(path))
+        return {"name": p["name"], "path": str(path), "restored": True}
+    if action == "undo":
+        undo_path = checkpoint_path("blender", "last_undo")
+        if undo_path.is_file():
+            bpy.ops.wm.open_mainfile(filepath=str(undo_path))
+        else:
+            bpy.ops.ed.undo()
+        return {"undone": True}
+    if action == "checkpoints":
+        return list_checkpoints("blender")
     if action == 'pro':
         from pro_adapter import run
         return run(p)

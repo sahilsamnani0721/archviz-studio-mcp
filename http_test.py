@@ -1,7 +1,7 @@
 import os
 os.environ["no_proxy"]="*"
 os.environ["NO_PROXY"]="*"
-import asyncio,sys,subprocess,time
+import asyncio,sys,subprocess,time,json
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 async def test():
@@ -10,7 +10,7 @@ async def test():
         assert len((await c.list_tools()).tools)>=8
         assert (await c.list_prompts()).prompts[0].name=="reconstruct"
         result=await c.call_tool("estimate_lens",dict(width=1000,height=600,vp_left=[-500,300],vp_right=[1500,300]))
-        assert float(result.content[0].text)==36
+        assert json.loads(result.content[0].text)["data"]==36
         print("PASS HTTP discovery, prompt, focal length")
 if __name__=="__main__":
     server=subprocess.Popen([sys.executable,"server.py","--http"])
