@@ -8,3 +8,7 @@ local-mcp.json
 test-result.txt
 *.blend*
 *.max
+References/
+Runs/
+catalog_cache/
+progress.json

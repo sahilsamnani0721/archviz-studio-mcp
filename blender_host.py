@@ -1,3 +1,6 @@
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0,str(_Path(__file__).resolve().with_name('studio_sources.zip')))
 import os
 import sys
 import bpy
@@ -9,6 +12,12 @@ from geometry import mesh, validate
 
 def dispatch(action, p):
     scene = bpy.context.scene
+    if action == 'pro':
+        from pro_adapter import run
+        return run(p)
+    if action == 'reference_scene':
+        from reference_host import build
+        return build(p)
     if action == "inspect":
         return sorted(o.name for o in scene.objects)
     if action in ("batch","render"):
@@ -62,3 +71,5 @@ if old_tick and bpy.app.timers.is_registered(old_tick):
     bpy.app.timers.unregister(old_tick)
 bpy._archviz_tick = tick
 bpy.app.timers.register(tick, persistent=True)
+
+

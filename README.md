@@ -1,6 +1,30 @@
 # Archviz Studio MCP — beta
 
-Build dimensioned interior blockouts from Claude Desktop using local Blender and 3ds Max adapters. One stdio MCP server exposes both hosts. Original Python implementation, licensed under Apache-2.0.
+Build dimensioned interior blockouts from Claude Desktop using local Blender and 3ds Max adapters. One stdio MCP server exposes both hosts. Archviz code uses Apache-2.0. Selected third-party Python modules are included with MIT licenses in [THIRD_PARTY.md](THIRD_PARTY.md).
+
+## Reference workflows
+
+![Bedroom blockout rendered in Blender](Bedroom-Demo.png)
+
+This beta exposes 17 MCP tools. The Blender adapter uses 29 selected operations from Blender MCP Pro. The included studio_sources.zip contains plain Python source for the two MIT integrations. Leave it next to server.py and blender_host.py. No separate network listener is needed.
+
+- **Bedroom** — bedroom_scene creates an editable front-facing blockout from bed width in centimeters, wall and fabric linear RGB, and focal length. The sample uses a 180 cm bed. No automatic bedroom photo reconstruction.
+- **TV room** — put a frontal TV wall photo in References and call analyze_reference then auto_tv_room. The fitter detects a dark rectangle and adapts a bundled layout. It compares small Cycles previews by RGB difference. It cannot infer hidden geometry. Optional screen_width_cm sets scale. On Windows, photo_picker.py opens a file picker and can resume interrupted previews for the same image. Set ARCHVIZ_BLENDER to the Blender executable or add Blender to PATH. Use only one live adapter per bridge.
+- **Custom scenes** — reference_scene accepts a JSON plan with dimensions in metres and rotations in radians. Inspect living.json for an example. Builds a new scene and saves a copy of the whole project, so use a fresh project. Photo analysis and previews may return images to the requesting chat after confirmation.
+- **Detailed edits** — studio_catalog lists operation signatures. studio_batch accepts 1–40 operations in Blender units. Use named meshes, UV unwrap, modifiers, lights and cameras. Backups precede edits, but failures can leave partial changes.
+
+## Materials and lighting
+
+Use studio_assets with a short query, a kind (material, model or hdri) and optional source. Searches contact the selected providers. Use studio_surface with the source and ID for a 1K material on an existing UV-mapped Principled material or an HDRI. Downloaded images stay in References. Pack external files before sharing a scene.
+
+| Provider | Integration |
+| --- | --- |
+| [Poly Haven](https://polyhaven.com/) | Search plus CC0 PBR maps and HDRI |
+| [ambientCG](https://ambientcg.com/) | Search plus compatible 1K CC0 archives |
+| [BlenderKit](https://www.blenderkit.com/) | Free search results only. Review the license on each asset. |
+| [cgbookcase](https://www.cgbookcase.com/textures/), [ShareTextures](https://www.sharetextures.com/), [TextureCan](https://www.texturecan.com/) | Manual download. Put authorized PNG or JPEG maps in References and use add_image_texture via studio_batch. |
+
+texture_sources lists these sites. No automatic mesh downloads. No downloaded code is executed by the asset workflow.
 
 ## Windows setup
 
