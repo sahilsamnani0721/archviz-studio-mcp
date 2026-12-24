@@ -6,7 +6,7 @@ import math
 import uuid
 from pathlib import Path
 
-from PIL import Image, ImageChops, ImageFilter, ImageStat
+from PIL import Image, ImageChops, ImageFilter, ImageOps, ImageStat
 
 from bridge import folder, request
 
@@ -18,13 +18,12 @@ def _image(path: Path) -> Image.Image:
     with Image.open(path) as source:
         if source.width * source.height > 40_000_000:
             raise ValueError("Reference too large")
-        image = source.convert("RGB")
+        image = ImageOps.exif_transpose(source).convert("RGB")
         image.thumbnail((1400, 1400))
         return image.copy()
 
 
 def _zones(image: Image.Image) -> dict[str, list[float]]:
-    width, height = image.size
     zones = {
         "Plaster": (.35, .15, .70, .30),
         "Oak": (.25, .08, .70, .16),
@@ -59,8 +58,12 @@ def analyze(image: Image.Image) -> dict:
     }
 
 
-def _infer_plan(reference: dict) -> dict:
-    plan = json.loads((ROOT / "living.json").read_text())
+def _infer_plan(reference: dict, *, scene_plan: dict | None = None) -> dict:
+    """Use an explicit scene specification when available; never claim automatic geometry inference."""
+    plan = json.loads(json.dumps(scene_plan)) if scene_plan is not None else json.loads((ROOT / "living.json").read_text())
+    for required in ("camera", "materials", "objects", "lights"):
+        if required not in plan:
+            raise ValueError(f"Scene plan missing required field: {required}")
     width, height = reference["width"], reference["height"]
     plan["resolution"] = [width, height]
     plan["camera"][2] = max(24, min(72, round(35 + abs(reference["aspect"] - 1.5) * 10, 2)))
@@ -74,8 +77,9 @@ def _infer_plan(reference: dict) -> dict:
 
 def _compare(reference: Image.Image, render: Image.Image) -> dict:
     size = (96, 96)
-    a = reference.convert("RGB").resize(size)
-    b = render.convert("RGB").resize(size)
+    # Preserve the intended framing. Distort-free fit highlights aspect mismatch.
+    a = ImageOps.fit(reference.convert("RGB"), size)
+    b = ImageOps.fit(render.convert("RGB"), size)
     diff = ImageChops.difference(a, b)
     rms = ImageStat.Stat(diff).rms
     mean_abs = ImageStat.Stat(diff).mean
@@ -112,14 +116,13 @@ def _refine(plan: dict, reference: dict, current: dict, metrics: dict) -> dict:
     return refined
 
 
-def run(source: Path, passes: int = 3, long_edge: int = 960) -> tuple[dict, Path]:
+def run(source: Path, passes: int = 3, long_edge: int = 960, *, scene_plan: dict | None = None) -> tuple[dict, Path]:
     if not 1 <= passes <= 5 or not 256 <= long_edge <= 1600:
         raise ValueError("passes must be 1-5 and long_edge 256-1600")
     reference = _image(source)
     reference_info = analyze(reference)
-    plan = _infer_plan(reference_info)
+    plan = _infer_plan(reference_info, scene_plan=scene_plan)
     history = []
-    best = None
     best_path = None
     best_metrics = None
     for step in range(passes):
@@ -145,7 +148,7 @@ def run(source: Path, passes: int = 3, long_edge: int = 960) -> tuple[dict, Path
             "render": current_info,
         })
         if best_metrics is None or metrics["rmse"] < best_metrics["rmse"]:
-            best, best_path, best_metrics = plan, path, metrics
+            best_path, best_metrics = path, metrics
         plan = _refine(plan, reference_info, current_info, metrics)
     report = {
         "reference": reference_info,
@@ -156,6 +159,7 @@ def run(source: Path, passes: int = 3, long_edge: int = 960) -> tuple[dict, Path
             "render_id": best_path.stem,
             "blend": str(best_path.with_suffix(".blend")),
         },
-        "limits": "The result is a close automated match. Hidden geometry, exact brand textures and exact topology cannot be inferred from one photo.",
+        "scene_plan_source": "explicit" if scene_plan is not None else "living.json template",
+        "limits": "Image statistics do not infer scene geometry. Without an explicit scene plan, this is a tuned living.json template, not autonomous reference reconstruction. Similarity is a low-resolution pixel metric, not a photorealism or geometric-quality rating. Hidden geometry cannot be inferred from one photo.",
     }
     return report, best_path
